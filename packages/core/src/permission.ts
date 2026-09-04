@@ -19,8 +19,10 @@ import { SessionEvent } from "./session/event.js"
 import { InteractionSettlement } from "./session/interaction-settlement.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
-import { PermissionPolicy } from "./permission/policy.js"
+import { Wildcard } from "./util/wildcard.js"
+import { ignoresCase, PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
+import { PermissionAuto } from "./permission/auto.js"
 import { PermissionAutoState } from "./permission/state.js"
 import { PluginHooks } from "./plugin/hooks.js"
 
@@ -198,6 +200,7 @@ const layer = Layer.effect(
     const hooks = yield* PluginHooks.Service
     const options = yield* evaluateOptions
     const autostate = yield* PermissionAutoState.Service
+    const auto = yield* Effect.serviceOption(PermissionAuto.Service)
     const config = yield* Config.Service
     const pending = new Map<ID, Pending>()
     const parents = new Map<string, Tool.CallID>()
@@ -222,7 +225,7 @@ const layer = Layer.effect(
       const session = yield* sessions.get(sessionID)
       if (!session) return yield* new SessionErrors.NotFoundError({ sessionID })
       const agent = yield* agents.resolve(agentID ?? session.agent)
-      return PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? [])
+      return [...(agent?.permissions ?? missingAgentPermissions), ...(session.permissions ?? [])]
     })
 
     const rootID: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.ID> = Effect.fn("Permission.rootID")(
@@ -233,37 +236,26 @@ const layer = Layer.effect(
       },
     )
 
-    const autoStrippedSaved = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+    const autoStrippedSaved = Effect.fnUntraced(function* (classifyAll: boolean, active: boolean) {
       const items = yield* saved.list({ projectID: location.project.id })
-      const root = yield* rootID(sessionID)
-      const active = yield* autostate.isActive(root)
-      if (!active)
-        return PermissionPolicy.fromRules(
-          items.map(
-            (item): Permission.Rule => ({
-              action: item.action,
-              resource: item.resource,
-              effect: "allow",
-            }),
-          ),
+      if (!active) {
+        return items.map(
+          (item): Permission.Rule => ({
+            action: item.action,
+            resource: item.resource,
+            effect: "allow",
+          }),
         )
-      const entries = yield* config.entries()
-      const scoped = entries.filter((entry) => {
-        if (entry.type !== "document" || !entry.path) return true
-        return !entry.path.startsWith(`${location.directory}/`)
-      })
-      const classifyAll = Config.latest(scoped, "permission_auto")?.classifyAllShell === true
-      return PermissionPolicy.fromRules(
-        items
-          .filter((item) => !PermissionAutoState.shouldStripAllow(item.action, item.resource, classifyAll))
-          .map(
-            (item): Permission.Rule => ({
-              action: item.action,
-              resource: item.resource,
-              effect: "allow",
-            }),
-          ),
-      )
+      }
+      return items
+        .filter((item) => !PermissionAutoState.shouldStripAllow(item.action, item.resource, classifyAll))
+        .map(
+          (item): Permission.Rule => ({
+            action: item.action,
+            resource: item.resource,
+            effect: "allow",
+          }),
+        )
     })
 
     const nested: Interface["nested"] = (call, parent) =>
@@ -278,18 +270,67 @@ const layer = Layer.effect(
       return parent ? { ...source, id: parent } : source
     }
 
+    function matchRule(action: string, resource: string, rules: Permission.Ruleset) {
+      const ignoreCase = ignoresCase(action, resource, options)
+      const rule = rules.findLast(
+        (item) => Wildcard.match(action, item.action) && Wildcard.match(resource, item.resource, ignoreCase),
+      )
+      if (!rule) return { effect: "ask" as const, implicit: true, action, resource: "*" }
+      return { effect: rule.effect, implicit: false, action: rule.action, resource: rule.resource }
+    }
+
+    const autoClassifyAll = Effect.fnUntraced(function* () {
+      const entries = yield* config.entries()
+      const scoped = entries.filter((entry) => {
+        if (entry.type !== "document" || !entry.path) return true
+        return !entry.path.startsWith(`${location.directory}/`)
+      })
+      return Config.latest(scoped, "permission_auto")?.classifyAllShell === true
+    })
+
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
       const statements = ManagedPolicy.statements(yield* config.entries())
-      const base = yield* configured(input.sessionID, input.agent)
+      const rules = yield* configured(input.sessionID, input.agent)
+      const base = PermissionPolicy.fromRules(rules)
       if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
-        return { effect: "deny" as const, policy: base }
+        return { effect: "deny" as const, policy: base, classify: false }
       const policy = ManagedPolicy.toolPolicy(statements, input, options)
-      if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
+      if (policy?.effect === "deny")
+        return { effect: "deny" as const, message: policy.message, policy: base, classify: false }
       const saveDenied = ManagedPolicy.saveDenied(statements, input, options)
-      const effective = saveDenied
-        ? base
-        : PermissionPolicy.fallback(base, yield* autoStrippedSaved(input.sessionID))
-      const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, options)
+      const root = yield* rootID(input.sessionID)
+      const autoActive = yield* autostate.isActive(root)
+      const classifyAll = autoActive ? yield* autoClassifyAll() : false
+      const configuredForEval = autoActive
+        ? rules.filter(
+            (rule) =>
+              rule.effect !== "allow" || !PermissionAutoState.shouldStripAllow(rule.action, rule.resource, classifyAll),
+          )
+        : rules
+      const savedRules = saveDenied ? [] : yield* autoStrippedSaved(classifyAll, autoActive)
+      const all = [...configuredForEval, ...savedRules]
+      const effective = PermissionPolicy.fallback(
+        PermissionPolicy.fromRules(configuredForEval),
+        PermissionPolicy.fromRules(savedRules),
+      )
+      const matches = input.resources.map((resource) => matchRule(input.action, resource, all))
+      const gated = autoActive
+        ? PermissionAuto.isCriticalRemoval(input.action, input.resources)
+          ? {
+              effect: "deny" as const,
+              classify: false,
+              message: PermissionAuto.denyFeedback("Critical-path removal denied without classifier review"),
+            }
+          : PermissionAuto.autoGate({
+              action: input.action,
+              resources: input.resources,
+              directory: location.directory,
+              matches,
+            })
+        : {
+            effect: (matches.some((match) => match.effect === "ask") ? "ask" : "allow") as Permission.Effect,
+            classify: false,
+          }
       const event = yield* hooks.trigger("permission", "evaluate", {
         sessionID: input.sessionID,
         agent: input.agent,
@@ -297,34 +338,43 @@ const layer = Layer.effect(
         resources: input.resources,
         metadata: input.metadata,
         source: row(input.source),
-        effect,
+        effect: gated.effect,
       })
       const unattended = yield* Unattended
       if (event.effect !== "deny" && policy?.effect === "ask") {
         if (unattended === undefined)
-          return { effect: "ask" as const, message: event.message, policy: effective, required: true }
+          return { effect: "ask" as const, message: event.message, policy: effective, required: true, classify: false }
         return {
           effect: "deny" as const,
           message: `Permission ${input.action} needs approval, and nobody is present to give it`,
           policy: effective,
+          classify: false,
         }
       }
-      const save = saveDenied ? undefined : input.save
-      if (event.effect !== "ask" || unattended === undefined)
-        return { effect: event.effect, message: event.message, policy: effective, save }
+      if (event.effect !== "ask" || unattended === undefined || gated.classify)
+        return {
+          effect: event.effect,
+          message: event.message ?? ("message" in gated ? gated.message : undefined),
+          policy: effective,
+          save: saveDenied ? undefined : input.save,
+          classify: gated.classify && event.effect === "ask",
+        }
       // When an evaluate hook downgraded `allow` to `ask`, unattended rules must explicitly allow the request
       // rather than inheriting the pre-hook `allow` from `effective`.
       const settled =
-        effect === "ask" ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
+        gated.effect === "ask"
+          ? PermissionPolicy.override(effective, unattended)
+          : PermissionPolicy.fromRules(unattended)
       if (
-        (effect === "ask" || input.resources.length > 0) &&
+        (gated.effect === "ask" || input.resources.length > 0) &&
         PermissionPolicy.evaluateAll(settled, input.action, input.resources, options) === "allow"
       )
-        return { effect: "allow" as const, policy: effective }
+        return { effect: "allow" as const, policy: effective, classify: false }
       return {
         effect: "deny" as const,
         message: `Permission ${input.action} needs approval, and nobody is present to give it`,
         policy: effective,
+        classify: false,
       }
     })
 
@@ -391,6 +441,33 @@ const layer = Layer.effect(
           Effect.gen(function* () {
             if (result.effect === "deny") return yield* blocked(input, result)
             if (result.effect === "allow") return
+            if (result.classify && Option.isSome(auto)) {
+              const proposed = request(input, result)
+              const reviewed = yield* auto.value.review(proposed)
+              if (reviewed.decision === "allow") return
+              if (reviewed.decision === "deny") {
+                yield* bus.publish(Permission.Event.AutoDenied, {
+                  sessionID: proposed.sessionID,
+                  requestID: proposed.id,
+                  action: proposed.action,
+                  resources: proposed.resources,
+                  reason: reviewed.reason,
+                })
+                return yield* new CorrectedError({ feedback: PermissionAuto.denyFeedback(reviewed.reason) })
+              }
+              const item = yield* create({ ...proposed, message: reviewed.reason }, input.agent).pipe(
+                // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
+                Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
+              )
+              return yield* restore(Deferred.await(item.deferred)).pipe(
+                Effect.catchTag("Permission.DeclinedError", (error) => Effect.die(error)),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    pending.delete(item.request.id)
+                  }),
+                ),
+              )
+            }
             const item = yield* create(request(input, result), input.agent).pipe(
               // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
               Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
