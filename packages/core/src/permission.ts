@@ -13,6 +13,7 @@ import { Location } from "./location.js"
 import { Machines } from "./machine/machines.js"
 import { ManagedPolicy } from "./managed-policy.js"
 import { Agent } from "./agent.js"
+import { Config } from "./config.js"
 import { SessionErrors } from "./session/error.js"
 import { SessionEvent } from "./session/event.js"
 import { InteractionSettlement } from "./session/interaction-settlement.js"
@@ -20,6 +21,7 @@ import { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
+import { PermissionAutoState } from "./permission/state.js"
 import { PluginHooks } from "./plugin/hooks.js"
 
 export * as Policy from "./permission/policy.js"
@@ -195,6 +197,8 @@ const layer = Layer.effect(
     const saved = yield* PermissionSaved.Service
     const hooks = yield* PluginHooks.Service
     const options = yield* evaluateOptions
+    const autostate = yield* PermissionAutoState.Service
+    const config = yield* Config.Service
     const pending = new Map<ID, Pending>()
     const parents = new Map<string, Tool.CallID>()
     let closed = false
@@ -214,23 +218,52 @@ const layer = Layer.effect(
     }).pipe(Effect.uninterruptible)
     yield* Effect.addFinalizer(() => close)
 
-    const savedPolicy = Effect.fnUntraced(function* () {
-      return PermissionPolicy.fromRules(
-        (yield* saved.list({ projectID: location.project.id })).map(
-          (item): Permission.Rule => ({
-            action: item.action,
-            resource: item.resource,
-            effect: "allow",
-          }),
-        ),
-      )
-    })
-
     const configured = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, agentID?: Agent.ID) {
       const session = yield* sessions.get(sessionID)
       if (!session) return yield* new SessionErrors.NotFoundError({ sessionID })
       const agent = yield* agents.resolve(agentID ?? session.agent)
       return PermissionPolicy.fromRules(agent?.permissions ?? missingAgentPermissions, session.permissions ?? [])
+    })
+
+    const rootID: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.ID> = Effect.fn("Permission.rootID")(
+      function* (sessionID: SessionSchema.ID) {
+        const session = yield* sessions.get(sessionID)
+        if (!session?.parentID) return sessionID
+        return yield* rootID(session.parentID)
+      },
+    )
+
+    const autoStrippedSaved = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      const items = yield* saved.list({ projectID: location.project.id })
+      const root = yield* rootID(sessionID)
+      const active = yield* autostate.isActive(root)
+      if (!active)
+        return PermissionPolicy.fromRules(
+          items.map(
+            (item): Permission.Rule => ({
+              action: item.action,
+              resource: item.resource,
+              effect: "allow",
+            }),
+          ),
+        )
+      const entries = yield* config.entries()
+      const scoped = entries.filter((entry) => {
+        if (entry.type !== "document" || !entry.path) return true
+        return !entry.path.startsWith(`${location.directory}/`)
+      })
+      const classifyAll = Config.latest(scoped, "permission_auto")?.classifyAllShell === true
+      return PermissionPolicy.fromRules(
+        items
+          .filter((item) => !PermissionAutoState.shouldStripAllow(item.action, item.resource, classifyAll))
+          .map(
+            (item): Permission.Rule => ({
+              action: item.action,
+              resource: item.resource,
+              effect: "allow",
+            }),
+          ),
+      )
     })
 
     const nested: Interface["nested"] = (call, parent) =>
@@ -253,7 +286,9 @@ const layer = Layer.effect(
       const policy = ManagedPolicy.toolPolicy(statements, input, options)
       if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
       const saveDenied = ManagedPolicy.saveDenied(statements, input, options)
-      const effective = saveDenied ? base : PermissionPolicy.fallback(base, yield* savedPolicy())
+      const effective = saveDenied
+        ? base
+        : PermissionPolicy.fallback(base, yield* autoStrippedSaved(input.sessionID))
       const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, options)
       const event = yield* hooks.trigger("permission", "evaluate", {
         sessionID: input.sessionID,
@@ -500,5 +535,7 @@ export const node = makeLocationNode({
     SessionStore.node,
     PermissionSaved.node,
     PluginHooks.node,
+    PermissionAutoState.node,
+    Config.node,
   ],
 })
