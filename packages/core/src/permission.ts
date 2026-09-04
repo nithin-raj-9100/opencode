@@ -200,8 +200,6 @@ const layer = Layer.effect(
     const hooks = yield* PluginHooks.Service
     const options = yield* evaluateOptions
     const autostate = yield* PermissionAutoState.Service
-    const auto = yield* Effect.serviceOption(PermissionAuto.Service)
-    const config = yield* Config.Service
     const pending = new Map<ID, Pending>()
     const parents = new Map<string, Tool.CallID>()
     let closed = false
@@ -270,15 +268,6 @@ const layer = Layer.effect(
       return parent ? { ...source, id: parent } : source
     }
 
-    function matchRule(action: string, resource: string, rules: Permission.Ruleset) {
-      const ignoreCase = ignoresCase(action, resource, options)
-      const rule = rules.findLast(
-        (item) => Wildcard.match(action, item.action) && Wildcard.match(resource, item.resource, ignoreCase),
-      )
-      if (!rule) return { effect: "ask" as const, implicit: true, action, resource: "*" }
-      return { effect: rule.effect, implicit: false, action: rule.action, resource: rule.resource }
-    }
-
     const autoClassifyAll = Effect.fnUntraced(function* () {
       const entries = yield* config.entries()
       const scoped = entries.filter((entry) => {
@@ -292,14 +281,14 @@ const layer = Layer.effect(
       const statements = ManagedPolicy.statements(yield* config.entries())
       const rules = yield* configured(input.sessionID, input.agent)
       const base = PermissionPolicy.fromRules(rules)
-      if (PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
-        return { effect: "deny" as const, policy: base, classify: false }
       const policy = ManagedPolicy.toolPolicy(statements, input, options)
       if (policy?.effect === "deny")
         return { effect: "deny" as const, message: policy.message, policy: base, classify: false }
       const saveDenied = ManagedPolicy.saveDenied(statements, input, options)
       const root = yield* rootID(input.sessionID)
       const autoActive = yield* autostate.isActive(root)
+      if (!autoActive && PermissionPolicy.evaluateAll(base, input.action, input.resources, options) === "deny")
+        return { effect: "deny" as const, policy: base, classify: false }
       const classifyAll = autoActive ? yield* autoClassifyAll() : false
       const configuredForEval = autoActive
         ? rules.filter(
@@ -313,7 +302,13 @@ const layer = Layer.effect(
         PermissionPolicy.fromRules(configuredForEval),
         PermissionPolicy.fromRules(savedRules),
       )
-      const matches = input.resources.map((resource) => matchRule(input.action, resource, all))
+      const groups = input.resources.map((resource) =>
+        all.filter(
+          (rule) =>
+            Wildcard.match(input.action, rule.action) &&
+            Wildcard.match(resource, rule.resource, ignoresCase(input.action, resource, options)),
+        ),
+      )
       const gated = autoActive
         ? PermissionAuto.isCriticalRemoval(input.action, input.resources)
           ? {
@@ -325,10 +320,23 @@ const layer = Layer.effect(
               action: input.action,
               resources: input.resources,
               directory: location.directory,
-              matches,
+              denied: groups.some((group) => group.some((rule) => rule.effect === "deny")),
+              contentScopedAsk: groups.some((group) =>
+                group.some((rule) =>
+                  PermissionAuto.isContentScopedAsk({
+                    effect: rule.effect,
+                    implicit: false,
+                    action: rule.action,
+                    resource: rule.resource,
+                  }),
+                ),
+              ),
+              allowed: groups.length > 0 && groups.every((group) => group.some((rule) => rule.effect === "allow")),
             })
         : {
-            effect: (matches.some((match) => match.effect === "ask") ? "ask" : "allow") as Permission.Effect,
+            effect: (groups.some((group) => (group.at(-1)?.effect ?? "ask") === "ask")
+              ? "ask"
+              : "allow") as Permission.Effect,
             classify: false,
           }
       const event = yield* hooks.trigger("permission", "evaluate", {
@@ -441,32 +449,37 @@ const layer = Layer.effect(
           Effect.gen(function* () {
             if (result.effect === "deny") return yield* blocked(input, result)
             if (result.effect === "allow") return
-            if (result.classify && Option.isSome(auto)) {
+            // The classifier is bound onto auto-mode state when PermissionAuto
+            // starts. Looking it up from this fiber misses it: plugin tools run
+            // with a picked context that does not include PermissionAuto.
+            if (result.classify) {
               const proposed = request(input, result)
-              const reviewed = yield* auto.value.review(proposed)
-              if (reviewed.decision === "allow") return
-              if (reviewed.decision === "deny") {
-                yield* bus.publish(Permission.Event.AutoDenied, {
-                  sessionID: proposed.sessionID,
-                  requestID: proposed.id,
-                  action: proposed.action,
-                  resources: proposed.resources,
-                  reason: reviewed.reason,
-                })
-                return yield* new CorrectedError({ feedback: PermissionAuto.denyFeedback(reviewed.reason) })
+              const reviewed = yield* autostate.classify(proposed)
+              if (reviewed) {
+                if (reviewed.decision === "allow") return
+                if (reviewed.decision === "deny") {
+                  yield* bus.publish(Permission.Event.AutoDenied, {
+                    sessionID: proposed.sessionID,
+                    requestID: proposed.id,
+                    action: proposed.action,
+                    resources: proposed.resources,
+                    reason: reviewed.reason,
+                  })
+                  return yield* new CorrectedError({ feedback: PermissionAuto.denyFeedback(reviewed.reason) })
+                }
+                const item = yield* create({ ...proposed, message: reviewed.reason }, input.agent).pipe(
+                  // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
+                  Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
+                )
+                return yield* restore(Deferred.await(item.deferred)).pipe(
+                  Effect.catchTag("Permission.DeclinedError", (error) => Effect.die(error)),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      pending.delete(item.request.id)
+                    }),
+                  ),
+                )
               }
-              const item = yield* create({ ...proposed, message: reviewed.reason }, input.agent).pipe(
-                // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
-                Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
-              )
-              return yield* restore(Deferred.await(item.deferred)).pipe(
-                Effect.catchTag("Permission.DeclinedError", (error) => Effect.die(error)),
-                Effect.ensuring(
-                  Effect.sync(() => {
-                    pending.delete(item.request.id)
-                  }),
-                ),
-              )
             }
             const item = yield* create(request(input, result), input.agent).pipe(
               // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
