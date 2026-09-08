@@ -30,7 +30,14 @@ import { useExit } from "../../context/exit"
 import { expandPromptInputPastedText, realignPromptInputMentions } from "../../prompt/mention"
 import { parseSlashHead } from "../../prompt/parse"
 import { createStore, produce, unwrap } from "solid-js/store"
-import { emptyPrompt, usePromptHistory, type ChipData, type PromptInfo, type PromptPartRef } from "../../prompt/history"
+import {
+  emptyPrompt,
+  promptHistoryScope,
+  usePromptHistory,
+  type ChipData,
+  type PromptInfo,
+  type PromptPartRef,
+} from "../../prompt/history"
 import {
   appendToSessionPrompt,
   forgetRestoredSessionPrompt,
@@ -386,6 +393,15 @@ export function Prompt(props: PromptProps) {
   )
 
   const history = usePromptHistory(() => ({ ...unwrap(store.prompt), mode: store.mode }))
+  // Recall is scoped to the directory the composer is pointed at. Read per-render so a
+  // session that moves directories re-scopes instead of holding the old one.
+  const historyScope = createMemo(() => {
+    const session = props.sessionID ? data.session.get(props.sessionID) : undefined
+    return promptHistoryScope(
+      session?.location.directory ?? currentLocation.current?.directory ?? data.location.default().directory,
+    )
+  })
+  createEffect(() => void history.ensure(historyScope()))
   let disposed = false
   let pasteQueue = Promise.resolve()
 
@@ -1138,7 +1154,7 @@ export function Prompt(props: PromptProps) {
               return
             }
 
-            const item = history.move(-1, input.plainText)
+            const item = history.move(historyScope(), -1, input.plainText)
             if (!item) return false
             input.setText(item.text)
             setStore("prompt", item)
@@ -1178,7 +1194,7 @@ export function Prompt(props: PromptProps) {
               return
             }
 
-            const item = history.move(1, input.plainText)
+            const item = history.move(historyScope(), 1, input.plainText)
             if (!item) return false
             input.setText(item.text)
             setStore("prompt", item)
@@ -1418,7 +1434,7 @@ export function Prompt(props: PromptProps) {
       })
       return true
     }
-    history.append(entry)
+    history.append(historyScope(), entry)
     if (currentMode === "shell") {
       move.startSubmit()
       const send = () => client.api.session.shell({ sessionID: target, command: inputText })
@@ -1632,7 +1648,7 @@ export function Prompt(props: PromptProps) {
       (store.prompt.files?.length ?? 0) > 0 ||
       (store.prompt.agents?.length ?? 0) > 0
     ) {
-      history.append({
+      history.append(historyScope(), {
         ...store.prompt,
         mode: store.mode,
       })
