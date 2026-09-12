@@ -70,6 +70,8 @@ import m67 from "./migration/20261202041631_blob_hash.js"
 import m68 from "./migration/20261202051500_blob_hash_cleanup.js"
 import m69 from "./migration/20261203211648_session_parent_time_updated.js"
 
+import goal from "./migration/20260912115926_session-goal.js"
+
 export const migrations = [
   m00,
   m01,
@@ -118,6 +120,7 @@ export const migrations = [
   m44,
   m45,
   m46,
+  goal,
   m47,
   m48,
   m49,
