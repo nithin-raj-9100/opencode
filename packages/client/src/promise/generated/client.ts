@@ -197,6 +197,8 @@ import type {
   PermissionAutoDefaultsOutput,
   PermissionAutoConfigInput,
   PermissionAutoConfigOutput,
+  PermissionAutoCritiqueInput,
+  PermissionAutoCritiqueOutput,
   PermissionAutoInput,
   PermissionAutoOutput,
   PermissionCreateInput,
@@ -2301,7 +2303,7 @@ export function make(options: ClientOptions) {
             {
               method: "PATCH",
               path: `/api/experimental/config`,
-              body: { shell: input?.["shell"], agents: input?.["agents"] },
+              body: { shell: input?.["shell"], agents: input?.["agents"], permission_auto: input?.["permission_auto"] },
               successStatus: 204,
               declaredStatuses: [400, 401, 404],
               empty: true,
@@ -2722,6 +2724,18 @@ export function make(options: ClientOptions) {
           {
             method: "GET",
             path: `/api/permission/auto/config`,
+            query: { location: input?.["location"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 404],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      auto_critique: (input?: PermissionAutoCritiqueInput, requestOptions?: RequestOptions) =>
+        request<PermissionAutoCritiqueOutput>(
+          {
+            method: "POST",
+            path: `/api/permission/auto/critique`,
             query: { location: input?.["location"] },
             successStatus: 200,
             declaredStatuses: [400, 401, 404],
