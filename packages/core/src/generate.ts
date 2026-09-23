@@ -30,6 +30,7 @@ import { Model } from "./model.js"
 import { ModelRetry } from "./model-retry.js"
 
 export interface TextInput {
+  readonly system?: string
   readonly prompt: string
   readonly model?: Model.Ref
   readonly generation?: { readonly maxTokens?: number; readonly temperature?: number; readonly stop?: ReadonlyArray<string> }
@@ -70,6 +71,7 @@ export interface VideoFile {
 export class UnavailableError extends Schema.TaggedError<UnavailableError>()("Generate.UnavailableError", {
   message: Schema.String,
   service: Schema.optional(Schema.String),
+  category: Schema.optional(Schema.Literals(["rate-limited", "server error", "timed out", "connection failed", "refused"])),
 }) {}
 
 export class ModelNotFoundError extends Schema.TaggedError<ModelNotFoundError>()("Generate.ModelNotFoundError", {
@@ -158,6 +160,7 @@ export const layer = Layer.effect(
         .generate(
           ai.request({
             model: resolved.model,
+            ...(input.system ? { system: input.system } : {}),
             prompt: input.prompt,
             ...(input.generation ?? {}),
             ...(input.promptCacheKey ? { affinity: input.promptCacheKey } : {}),
@@ -400,5 +403,5 @@ function providerError(ref: Model.Ref, error: AIError) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Model.node, aiClient, requestExecutor, App.node],
+  deps: [App.node, ModelResolver.node, Model.node, aiClient, requestExecutor],
 })
