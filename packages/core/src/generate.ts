@@ -28,6 +28,8 @@ import { Integration } from "./integration.js"
 import { ModelResolver } from "./model-resolver.js"
 import { Model } from "./model.js"
 import { ModelRetry } from "./model-retry.js"
+import { Provider } from "./provider.js"
+import { Tool } from "./tool.js"
 
 export interface TextInput {
   readonly system?: string
@@ -148,6 +150,7 @@ export const layer = Layer.effect(
     const models = yield* Model.Service
     const executor = yield* RequestExecutor.Service
     const app = yield* App.Service
+    const registry = yield* Tool.Service
 
     const runText = Effect.fn("Generate.text")(function* (input: TextInput) {
       const resolved = yield* resolver
@@ -156,6 +159,11 @@ export const layer = Layer.effect(
       if (!resolved && input.model) return yield* missing(input.model, "chat")
       if (!resolved)
         return yield* new UnavailableError({ message: "No model specified and no supported model is available" })
+      // The OpenCode gateway rejects free-tier requests that do not advertise OpenCode's full tool set as
+      // "not from within OpenCode". Its free backends accept only tool_choice "auto", so no choice is sent;
+      // tool calls in the reply are never executed because only the text is returned.
+      const free = resolved.ref.providerID === Provider.ID.opencode && !resolved.cost.some((cost) => cost.input > 0)
+      const tools = free ? (yield* registry.snapshot()).definitions : []
       const response = yield* llm
         .generate(
           ai.request({
@@ -164,6 +172,7 @@ export const layer = Layer.effect(
             prompt: input.prompt,
             ...(input.generation ?? {}),
             ...(input.promptCacheKey ? { affinity: input.promptCacheKey } : {}),
+            ...(tools.length > 0 ? { tools } : {}),
             ...(input.session
               ? {
                   http: {
@@ -403,5 +412,5 @@ function providerError(ref: Model.Ref, error: AIError) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [App.node, ModelResolver.node, Model.node, aiClient, requestExecutor],
+  deps: [App.node, ModelResolver.node, Model.node, Tool.node, aiClient, requestExecutor],
 })
