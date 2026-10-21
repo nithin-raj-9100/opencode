@@ -13,6 +13,7 @@ import {
   MACHINE_LINK_PATH,
 } from "@opencode/protocol/groups/machine"
 import { PAIRING_CONNECT_PATH } from "@opencode/protocol/groups/server"
+import { RaycastChatPath } from "@opencode/protocol/groups/generate"
 import { Effect, Layer, Redacted } from "effect"
 import { Base64 } from "effect/encoding"
 import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
@@ -79,6 +80,10 @@ export function unauthorizedResponse(request: HttpServerRequest.HttpServerReques
 }
 
 export function authorizedRequest(request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) {
+  if (request.method === "POST" && new URL(request.url, "http://localhost").pathname === RaycastChatPath) {
+    const bearer = /^Bearer\s+(.+)$/i.exec(request.headers.authorization ?? "")
+    if (bearer && ServerAuth.authorizedRaycast(bearer[1], config)) return Effect.succeed(true)
+  }
   return credentialFromRequest(request).pipe(
     Effect.map((credential) => ServerAuth.authorized(credential, config) || authorizedSessionCookie(request, config)),
   )
