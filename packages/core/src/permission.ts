@@ -22,7 +22,6 @@ import { SessionStore } from "./session/store.js"
 import { Wildcard } from "./util/wildcard.js"
 import { ignoresCase, PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
-import { PermissionAuto } from "./permission/auto.js"
 import { PermissionAutoState } from "./permission/state.js"
 import { PluginHooks } from "./plugin/hooks.js"
 
@@ -269,12 +268,14 @@ const layer = Layer.effect(
     }
 
     const autoClassifyAll = Effect.fnUntraced(function* () {
+      const { PermissionAuto } = yield* Effect.promise(() => import("./permission/auto.js"))
       const roots = [location.directory, location.project.directory]
       return PermissionAuto.settingsFrom(yield* config.entries(), roots).classifyAllShell === true
     })
 
     const evaluateInput = Effect.fnUntraced(function* (input: AssertInput) {
       const statements = ManagedPolicy.statements(yield* config.entries())
+      const { PermissionAuto } = yield* Effect.promise(() => import("./permission/auto.js"))
       const rules = yield* configured(input.sessionID, input.agent)
       const base = PermissionPolicy.fromRules(rules)
       const policy = ManagedPolicy.toolPolicy(statements, input, options)
@@ -449,6 +450,7 @@ const layer = Layer.effect(
               if (reviewed) {
                 if (reviewed.decision === "allow") return
                 if (reviewed.decision === "deny") {
+                  const { PermissionAuto } = yield* Effect.promise(() => import("./permission/auto.js"))
                   if (PermissionAuto.isUnevaluated(reviewed)) {
                     return yield* new CorrectedError({ feedback: reviewed.feedback ?? reviewed.reason })
                   }
