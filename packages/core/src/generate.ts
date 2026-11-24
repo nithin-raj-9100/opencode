@@ -23,6 +23,9 @@ import { absurd, Context, Effect, Layer, Schema, Stream } from "effect"
 import { RequestExecutor } from "@opencode/ai/internal"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { aiClient, requestExecutor } from "./effect/app-node-platform.js"
+// Permission imports SessionStore, which reaches FileAccess. Load FileAccess before Tool so its
+// Permission.node dependency is initialized before Permission's own module body runs.
+import "./file-access.js"
 import { App } from "./app.js"
 import { Integration } from "./integration.js"
 import { ModelResolver } from "./model-resolver.js"
