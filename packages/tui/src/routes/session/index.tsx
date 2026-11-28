@@ -46,7 +46,6 @@ import {
   type SessionMessageUser,
   type SessionInfo,
   type ModelInfo,
-  type PermissionRequest,
 } from "@opencode/client"
 import { useLocal } from "../../context/local"
 import { Locale } from "../../util/locale"

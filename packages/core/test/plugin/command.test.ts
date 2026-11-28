@@ -26,10 +26,25 @@ const locationLayer = Layer.succeed(
   Location.Service,
   Location.Service.of(location({ directory }, { projectDirectory: project })),
 )
+const goalLayer = Layer.succeed(
+  SessionGoal.Service,
+  SessionGoal.Service.of({
+    get: () => Effect.succeed(undefined),
+    listActive: () => Effect.succeed([]),
+    set: () => Effect.die("unused SessionGoal.set"),
+    create: () => Effect.die("unused SessionGoal.create"),
+    clear: () => Effect.succeed(false),
+    pauseActive: () => Effect.succeed(undefined),
+    usageLimitActive: () => Effect.succeed(undefined),
+    blockActive: () => Effect.succeed(undefined),
+    account: () => Effect.succeed(undefined),
+  }),
+)
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Command.node, Mcp.node, Bus.node]), [
+  AppNodeBuilder.build(LayerNode.group([Command.node, Mcp.node, Bus.node, SessionGoal.node]), [
     Mcp.node.replace(emptyMcpLayer),
     Location.node.replace(locationLayer),
+    SessionGoal.node.replace(goalLayer),
   ]),
 )
 

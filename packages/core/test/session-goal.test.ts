@@ -24,6 +24,7 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionStore } from "@opencode/core/session/store"
 import { testEffect } from "./lib/effect"
 import { globalProjectNode } from "./lib/project"
+import { offlineModels } from "./fixture/models"
 
 const it = testEffect(
   AppNodeBuilder.build(
@@ -40,6 +41,7 @@ const it = testEffect(
       Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.void })),
       Project.node.replace(globalProjectNode),
       SessionExecution.node.replace(SessionExecution.noopLayer),
+      offlineModels,
     ],
   ),
 )
@@ -53,6 +55,7 @@ const continueIt = testEffect(
       SessionStore.node,
       Session.node,
       SessionGoal.node,
+      SessionInbox.node,
       SessionGoalContinuation.node,
     ]),
     [
@@ -60,6 +63,7 @@ const continueIt = testEffect(
       Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.void })),
       Project.node.replace(globalProjectNode),
       SessionExecution.node.replace(SessionExecution.noopLayer),
+      offlineModels,
     ],
   ),
 )
