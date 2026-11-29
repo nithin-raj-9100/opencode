@@ -217,12 +217,20 @@ describe("toSessionError", () => {
       type: "tool.execution",
       message: "failed",
     })
-    const corrected = new Permission.CorrectedError({ feedback: "Blocked by classifier: force push" })
+    const corrected = new Permission.CorrectedError({ feedback: "Use the staging branch" })
     expect(toSessionError(corrected)).toEqual({
+      type: "permission.rejected",
+      message: "Use the staging branch",
+    })
+    const classified = new Permission.CorrectedError({
+      feedback: "Blocked by classifier: force push",
+      classifier: true,
+    })
+    expect(toSessionError(classified)).toEqual({
       type: "permission.auto_denied",
       message: "Blocked by classifier: force push",
     })
-    expect(toSessionError(new ToolFailure({ message: "Unable to execute command: git push", error: corrected }))).toEqual({
+    expect(toSessionError(new ToolFailure({ message: "Unable to execute command: git push", error: classified }))).toEqual({
       type: "permission.auto_denied",
       message: "Blocked by classifier: force push",
     })

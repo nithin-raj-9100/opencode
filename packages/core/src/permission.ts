@@ -80,6 +80,9 @@ export class DeclinedError extends Schema.TaggedError<DeclinedError>()("Permissi
 
 export class CorrectedError extends Schema.TaggedError<CorrectedError>()("Permission.CorrectedError", {
   feedback: Schema.String,
+  // Set when auto mode's classifier produced the denial, so the transcript and
+  // UI can tell an automatic block from a human correcting the model.
+  classifier: Schema.optional(Schema.Boolean),
 }) {
   override get message() {
     return this.feedback
@@ -452,7 +455,10 @@ const layer = Layer.effect(
                 if (reviewed.decision === "deny") {
                   const { PermissionAuto } = yield* Effect.promise(() => import("./permission/auto.js"))
                   if (PermissionAuto.isUnevaluated(reviewed)) {
-                    return yield* new CorrectedError({ feedback: reviewed.feedback ?? reviewed.reason })
+                    return yield* new CorrectedError({
+                      feedback: reviewed.feedback ?? reviewed.reason,
+                      classifier: true,
+                    })
                   }
                   yield* bus.publish(Permission.Event.AutoDenied, {
                     sessionID: proposed.sessionID,
@@ -465,6 +471,7 @@ const layer = Layer.effect(
                     feedback:
                       reviewed.feedback ??
                       `Permission for this action was denied by the OpenCode auto mode classifier. Reason: ${reviewed.reason}`,
+                    classifier: true,
                   })
                 }
                 const item = yield* create({ ...proposed, message: reviewed.reason }, input.agent).pipe(

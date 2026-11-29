@@ -20,6 +20,7 @@ import { McpPool } from "@opencode/core/mcp/pool"
 import { CommandPlugin } from "@opencode/core/plugin/command"
 import { McpSkillPlugin } from "@opencode/core/plugin/mcp-skill"
 import { AbsolutePath } from "@opencode/core/schema"
+import { SessionGoal } from "@opencode/core/session/goal"
 import { Skill } from "@opencode/core/skill"
 import { State } from "@opencode/core/state"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -142,7 +143,7 @@ const plugins = (config: boolean) =>
         )
       }),
     ),
-    deps: [Bus.node, Config.node, Mcp.node, Skill.node, Command.node, Location.node],
+    deps: [Bus.node, Config.node, Mcp.node, SessionGoal.node, Skill.node, Command.node, Location.node],
   })
 
 export interface Configuration {
