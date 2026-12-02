@@ -3350,7 +3350,9 @@ export interface ConfigApi<E = never> {
 
 export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
-  readonly agents?: { readonly title?: { readonly model?: string | null | undefined } | undefined } | undefined
+  readonly agents?:
+    | { readonly title?: { readonly model?: ConfigModel.Short | null | undefined } | undefined }
+    | undefined
   readonly permission_auto?:
     | {
         readonly model?: ConfigModel.Selection | undefined

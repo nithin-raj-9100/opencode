@@ -2758,7 +2758,7 @@ export type ConfigEntry =
           effect: "allow" | "deny"
         }>
         permission_auto?: {
-          model?: string | { providerID: string; model: string; variant?: string }
+          model?: ConfigModelShort | { providerID: string; model: string; variant?: string }
           environment?: Array<string> | string
           block?: Array<string>
           soft_deny?: Array<string>

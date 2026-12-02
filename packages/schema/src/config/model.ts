@@ -15,6 +15,7 @@ const Explicit = Schema.Struct({
   variant: VariantID.pipe(optional),
 })
 
+export type Short = Schema.Schema.Type<typeof Short>
 export const Short = Schema.String.check(Schema.isPattern(/^[^/#]+\/[^#]+(?:#[^#]+)?$/u)).annotate({
   identifier: "Config.ModelShort",
 })
